@@ -3,7 +3,7 @@
 fbshot.py LOG [OUT.png] [N]: the last whole picture (or picture N) of the frame that a kernel with boot-arg fbshot=SECONDS
 printed into LOG (MiniIOMobileFramebuffer.cpp, shot()), as a PNG four times as big.
 """
-import base64, re, struct, sys, zlib
+import base64, binascii, re, struct, sys, zlib
 
 text = open(sys.argv[1], 'rb').read().decode('latin-1')
 out = sys.argv[2] if len(sys.argv) > 2 else 'fbshot.png'
@@ -11,17 +11,30 @@ shots = {}
 for m in re.finditer(r'fbshot (\d+): (\S+)(?: (\d+) (\d+))?', text):
     n, word = int(m.group(1)), m.group(2)
     if word == 'begin':
-        shots[n] = {'size': (int(m.group(3)), int(m.group(4))), 'data': [], 'end': False}
+        w, h = int(m.group(3) or 0), int(m.group(4) or 0)
+        if not w or not h:
+            shots.pop(n, None)
+            continue
+        shots[n] = {'size': (w, h), 'data': [], 'end': False}
     elif n in shots and word == 'end':
         shots[n]['end'] = True
     elif n in shots and not shots[n]['end']:
-        try: shots[n]["data"].append(base64.b64decode(word))
-        except Exception: shots[n]["data"].append(b"\0" * (len(word) * 3 // 4))
-whole = [n for n, s in shots.items() if s['end']]
-if not whole:
-    sys.exit('fbshot.py: no whole picture in the log')
-pick = int(sys.argv[3]) if len(sys.argv) > 3 else max(whole)
-if pick not in whole:
+        try:
+            shots[n]['data'].append(base64.b64decode(word, validate=True))
+        except (binascii.Error, ValueError):
+            # A damaged chunk cannot be distinguished from real pixels if zero-filled.
+            del shots[n]
+
+if len(sys.argv) > 3:
+    pick = int(sys.argv[3])
+else:
+    # The log can lose a data line while retaining the end marker.
+    whole = [n for n, s in shots.items()
+             if s['end'] and sum(map(len, s['data'])) >= s['size'][0] * s['size'][1] * 3]
+    if not whole:
+        sys.exit('fbshot.py: no whole picture in the log')
+    pick = max(whole)
+if pick not in shots or not shots[pick]['end']:
     sys.exit(f'fbshot.py: no whole picture {pick} in the log')
 shot = shots[pick]
 w, h = shot['size']
